@@ -862,25 +862,24 @@ Render.save("01-track-schedule", shot.bitmap)
 
     @Test
     fun trackingWhereIsMyTrainLiveSourceRendersCleanly() {
-        val stops20651 = listOf(
+        // Real refdb 20651 route (old 14-stop timetable missing KMSI & ARU, with outdated times)
+        val refdbStops20651 = listOf(
             stop(1, "SBC", "KSR BENGALURU", null, 900, 0),
             stop(2, "YPR", "YESVANTPUR JN", 910, 912, 6),
             stop(3, "TK", "TUMAKURU", 960, 962, 70),
-            stop(4, "TTR", "TIPTUR", 1008, 1010, 140),
-            stop(5, "ASK", "ARSIKERE JN", 1033, 1035, 166),
-            stop(6, "DRU", "KADUR JN", 1065, 1066, 205),
-            stop(7, "RRB", "BIRUR JN", 1075, 1077, 211),
-            stop(8, "TKE", "TARIKERE JN", 1103, 1105, 235),
-            stop(9, "BDVT", "BHADRAVATI", 1122, 1123, 256),
-            stop(10, "SME", "SHIVAMOGGA", 1137, 1138, 272),
-            stop(11, "SMET", "SHIVAMOGGA TOWN", 1145, 1150, 274),
-            stop(12, "KMSI", "KUMSI", 1170, 1171, 300),
-            stop(13, "ARU", "ARASALU", 1185, 1186, 315),
-            stop(14, "ANF", "ANANDAPURAM", 1203, 1205, 329),
-            stop(15, "SRF", "SAGARA JAMBAGARU", 1233, 1235, 356),
-            stop(16, "TLGP", "TALGUPPA", 1305, null, 371),
+            stop(4, "TTR", "TIPTUR", 1018, 1020, 140),
+            stop(5, "ASK", "ARSIKERE JN", 1045, 1050, 166),
+            stop(6, "DRU", "KADUR JN", 1081, 1082, 205),
+            stop(7, "RRB", "BIRUR JN", 1093, 1095, 211),
+            stop(8, "TKE", "TARIKERE JN", 1121, 1122, 236),
+            stop(9, "BDVT", "BHADRAVATI", 1139, 1140, 256),
+            stop(10, "SME", "SHIVAMOGGA", 1154, 1155, 272),
+            stop(11, "SMET", "SHIVAMOGGA TOWN", 1180, 1185, 274),
+            stop(12, "ANF", "ANANDAPURAM", 1238, 1240, 329),
+            stop(13, "SRF", "SAGARA JAMBAGARU", 1278, 1280, 356),
+            stop(14, "TLGP", "TALGUPPA", 1305, null, 371),
         )
-        val route20651 = TrainRoute(
+        val baseRoute20651 = TrainRoute(
             trainNo = "20651",
             trainName = "SBC TLGP EXP",
             srcCode = "SBC",
@@ -891,39 +890,72 @@ Render.save("01-track-schedule", shot.bitmap)
             totalMin = 405,
             runDays = 0x7F,
             returnNo = "20652",
-            stops = stops20651,
-            segments = stops20651.zipWithNext().mapIndexed { i, (a, b) ->
+            stops = refdbStops20651,
+            segments = refdbStops20651.zipWithNext().mapIndexed { i, (a, b) ->
                 SegmentRow(
                     i + 1, a.code, b.code, b.schedKm - a.schedKm,
                     (b.arrivalMin ?: b.departureMin ?: 0) - (a.departureMin ?: a.arrivalMin ?: 0),
                 )
             },
         )
-        val p = TrainPosition(
-            anchorSeq = 5, nextSeq = 6, fraction = 0.5f, kmAlong = 185f, status = StopStatus.DEPARTED,
-            etaNextMinute = 1065, delayMinutes = 0, remainingMin = 255,
-            provenance = SourceKind.PROVIDER,
-            confidence = TrainPosition.Confidence.HIGH, ageSeconds = 45,
-        )
-        val wimtStops = mapOf(
-            "SBC" to LiveStopFields(actualArrivalMin = 900, actualDepartureMin = 900, delayDepartureMin = 0, platform = "9", departed = true),
-            "YPR" to LiveStopFields(actualArrivalMin = 910, actualDepartureMin = 912, delayArrivalMin = 0, delayDepartureMin = 0, platform = "3", departed = true),
-            "TK" to LiveStopFields(actualArrivalMin = 960, actualDepartureMin = 962, delayArrivalMin = 0, delayDepartureMin = 0, platform = "1", departed = true),
-            "TTR" to LiveStopFields(actualArrivalMin = 1008, actualDepartureMin = 1010, delayArrivalMin = 0, delayDepartureMin = 0, platform = "1", departed = true),
-            "ASK" to LiveStopFields(actualArrivalMin = 1033, actualDepartureMin = 1035, delayArrivalMin = 0, delayDepartureMin = 0, platform = "1", departed = true),
-        )
+        val rawJson = java.io.File("src/test/resources/captures/wimt-20651-2026-12-25.json").readText()
         val runDay = `in`.opentrack.india.core.RailTime.epochDayOf("2026-12-25")!!
-        val m = TrackModel.build(
-            route20651, p, wimtStops, nowRailMinute = 1050,
-            boardSeq = 1, alightSeq = 16, runEpochDay = runDay, note = "WIMT LIVE REPORT",
+        val nowRail = 18 * 60 + 44
+        val nowMillis = `in`.opentrack.india.core.RailTime.railMinuteToEpochMillis(runDay, nowRail)
+
+        val wimt = `in`.opentrack.india.remote.WimtLiveProvider.parse(
+            body = rawJson,
+            trainNo = "20651",
+            route = baseRoute20651,
+            originEpochDay = runDay,
+            nowMillis = nowMillis,
         )
+        val syncedRoute = LiveViewModel.applyWimtSchedule(baseRoute20651, wimt.scheduleHalts)
+        val snap = wimt.snapshot!!
+        val ans = `in`.opentrack.india.domain.PositionEngine.locate(
+            `in`.opentrack.india.domain.PositionEngine.Request(syncedRoute, snap, nowRail, nowMillis),
+        )
+        val m = TrackModel.build(
+            route = syncedRoute,
+            pos = ans.position,
+            perStop = ans.perStop,
+            nowRailMinute = nowRail,
+            boardSeq = 1,
+            alightSeq = syncedRoute.lastSeq,
+            runEpochDay = runDay,
+            positionOnly = true,
+            note = "Where Is My Train live feed",
+        )
+        // Verify real ACTUAL != TIMETABLE (e.g. TK 16:00/16:02 sched vs 16:21/16:26 actual)
+        val tkRow = m.rows.first { it.code == "TK" }
+        assertEquals(960, tkRow.schedArr)
+        assertEquals(16 * 60 + 21, tkRow.showArr)
+        assertEquals(16 * 60 + 26, tkRow.showDep)
+        val rrbRow = m.rows.first { it.code == "RRB" }
+        assertEquals(17 * 60 + 55, rrbRow.schedArr)
+        assertEquals(18 * 60 + 14, rrbRow.showArr)
+        assertEquals(18 * 60 + 19, rrbRow.showDep)
+
+        val delayMin = wimt.intermediate?.delayMin ?: ans.position.delayMinutes ?: 0
+        val delayText = if (delayMin > 0) "+${delayMin}m late" else if (delayMin < 0) "${-delayMin}m early" else "on time"
+        val headlineText = wimt.intermediate?.let { "Last WIMT report: Near ${it.name} · $delayText" }
+            ?: "Last WIMT report: Departed ${ans.anchorStopName} · $delayText"
+
         val shot = Render.render(R.layout.activity_train) { root ->
-            Render.track(root, m, p, 1050, note = "WIMT LIVE REPORT")
+            Render.track(root, m, ans.position, nowRail, note = null)
             Render.text(root, R.id.summaryBoxLabel, "SUMMARY BOX")
             Render.text(root, R.id.heroEyebrow, "WIMT LIVE REPORT")
-            Render.text(root, R.id.headline, "Last WIMT report: Departed Arsikere Jn · on time")
-            Render.text(root, R.id.provenance, "LIVE · Where Is My Train")
-            Render.text(root, R.id.age, "WIMT: 1 min ago · event 17:15")
+            Render.text(root, R.id.headline, headlineText)
+            root.findViewById<TextView>(R.id.provenance)?.apply {
+                text = "LIVE · Where Is My Train"
+                setBackgroundResource(if (delayMin > 2) R.drawable.bg_badge_problem else R.drawable.bg_badge_live)
+                setTextColor(context.getColor(if (delayMin > 2) R.color.late else R.color.live))
+            }
+            Render.text(root, R.id.age, "updated just now · event 18:27 · 8 stops")
+            root.findViewById<TextView>(R.id.delay)?.apply {
+                text = delayText
+                setTextColor(context.getColor(if (delayMin > 2) R.color.late else R.color.live))
+            }
             Render.text(root, R.id.routeHeadActual, "ACTUAL")
             root.findViewById<android.widget.TextView>(R.id.note)?.visibility = View.GONE
         }

@@ -85,7 +85,7 @@ def generate_pdf(output_pdf: Path, commit_sha: str = "HEAD", run_id: str = "LOCA
         ("02-track-live", "Step 4: NTES Official Tracking Mode",
          "Baseline tracking layout showing official status badge, delay chip, and reported stop actuals (fixture data)."),
         ("08-track-wimt-live", "Step 5: Where Is My Train (WIMT) Live Tracking",
-         "Train 20651 (SBC -> TLGP) with all 16 revised 2026 halts, green WIMT selector, provenance badge, delay, and platforms."),
+         "Train 20651 parsed directly from real WIMT JSON (25 Dec 2026): revised timetable + KMSI/ARU halts vs observed actual arrival/departure times."),
         ("04-settings", "Step 6: Tracking Source Configuration",
          "Settings layout with populated Tracking default and Appearance dropdowns, battery mode, and offline timetable status."),
     ]
