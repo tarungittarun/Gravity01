@@ -1,6 +1,7 @@
 package `in`.opentrack.india.ui
 
 import `in`.opentrack.india.core.RailTime
+import `in`.opentrack.india.domain.RouteBetween
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -14,7 +15,7 @@ import org.robolectric.RobolectricTestRunner
 class UiRegressionFixesTest {
     @Test
     fun stopAdapterAllowsAtMostOneTrainIconAcrossHaltAndProjectedLeg() {
-        val adapter = StopAdapter(onToggle = {}, onMapUnavailable = null)
+        val adapter = StopAdapter()
         val halt = TableMarker.Halt(code = "ASK", caption = "Reported halt", website = false)
         adapter.haltMarker = halt
         assertEquals("ASK", adapter.haltMarker?.code)
