@@ -1329,8 +1329,8 @@ class TrainActivity : AppCompatActivity() {
                 (it.showDep != null || it.showArr != null) }
         val eventAt = ui.orgWebsiteReport?.let {
             RailTime.railMinuteToEpochMillis(vm.originDate, it.eventMinute)
-        } ?: ui.wimtIntermediate?.takeIf { ui.activeSource == TrackingSources.WIMT }?.let {
-            RailTime.railMinuteToEpochMillis(vm.originDate, it.eventMinute)
+        } ?: ui.wimtIntermediate?.takeIf { ui.activeSource == TrackingSources.WIMT }?.eventMinute?.let {
+            RailTime.railMinuteToEpochMillis(vm.originDate, it)
         } ?: if (fromOfficial) (timedHalt?.showDep ?: timedHalt?.showArr)?.let {
             RailTime.railMinuteToEpochMillis(vm.originDate, it)
         } else null
@@ -1351,10 +1351,10 @@ class TrainActivity : AppCompatActivity() {
                     "page update ${RailTime.formatClock(ui.orgWebsiteReport!!.pageUpdatedAt)} is not movement"
             }
             (ui.activeSource == "NTES (official)" || ui.activeSource == TrackingSources.WIMT) &&
-                (timedHalt != null || (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate != null)) &&
+                (timedHalt != null || (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate?.eventMinute != null)) &&
                 elapsed != null -> {
-                val minute = if (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate != null)
-                    ui.wimtIntermediate!!.eventMinute
+                val minute = if (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate?.eventMinute != null)
+                    ui.wimtIntermediate!!.eventMinute!!
                 else (timedHalt!!.showDep ?: timedHalt.showArr)!!
                 val clock = RailTime.formatRailMinute(minute)
                 val srcPrefix = if (ui.activeSource == TrackingSources.WIMT) "WIMT" else "Freshness"

@@ -290,7 +290,7 @@ class MainViewModel(private val app: App) : ViewModel() {
                 val alight = last.arrivalMin ?: last.departureMin ?: board
                 // "for -24..+24 h" still applies in number mode: pick the running origin nearest the target instant.
                 val target = targetEpochDay * RailTime.MINUTES_PER_DAY + targetMinuteOfDay
-                val origin = pickOrigin(target, board, sm.runDays) ?: continue
+                val origin = pickRunningOrigin(target, board, sm.runDays) ?: continue
                 hits += TrainHit(
                     trainNo = sm.no, trainName = sm.name, trainType = sm.type,
                     originDateEpochDay = origin, boardMinute = board, alightMinute = alight,
@@ -306,8 +306,22 @@ class MainViewModel(private val app: App) : ViewModel() {
             )
         }
 
+    /** Origin date whose boarding time is closest to the target inside the ±24 h window. */
+    private fun pickOrigin(targetEpochMinute: Long, boardMinute: Int): Long {
+        val base = targetEpochDay - Math.floorDiv(boardMinute.toLong(), RailTime.MINUTES_PER_DAY.toLong())
+        var best = base
+        var bestDelta = Long.MAX_VALUE
+        for (delta in -1L..1L) {
+            val origin = base + delta
+            val boardEpoch = origin * RailTime.MINUTES_PER_DAY + boardMinute
+            val d = kotlin.math.abs(boardEpoch - targetEpochMinute)
+            if (d < bestDelta) { bestDelta = d; best = origin }
+        }
+        return best
+    }
+
     /** Origin date whose boarding time is closest to the target inside the ±24 h window and runs on that day. */
-    private fun pickOrigin(targetEpochMinute: Long, boardMinute: Int, runDays: Int?): Long? {
+    private fun pickRunningOrigin(targetEpochMinute: Long, boardMinute: Int, runDays: Int?): Long? {
         val base = targetEpochDay - Math.floorDiv(boardMinute.toLong(), RailTime.MINUTES_PER_DAY.toLong())
         var best: Long? = null
         var bestDelta = Long.MAX_VALUE
