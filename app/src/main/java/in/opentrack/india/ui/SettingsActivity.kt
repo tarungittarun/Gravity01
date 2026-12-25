@@ -51,21 +51,24 @@ class SettingsActivity : AppCompatActivity() {
         // share sheet instead. The null check stays in the branch: the compiler stops tracking `uri` when the
         // decision is hoisted into a boolean.
         val uri = result.data?.data
-        val diary0 = Diary.get()
-        runCatching { diary0?.awaitIdle() }
-        val bytes = diary0?.text()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
-        // The null check has to be the branch condition itself: assigning it to a `cancelled` boolean reads
-        // better and compiles not at all, because the compiler stops tracking `uri` through the indirection.
-        when {
-            bytes.isEmpty() -> toast(R.string.diag_nothing)
-            uri == null || result.resultCode != RESULT_OK -> toast("Not saved - the picker was closed")
-            else -> {
-                val outcome = runCatching { contentResolver.openOutputStream(uri)?.use { it.write(bytes) } }
-                if (outcome.isSuccess) {
-                    // Which file, where - a log exported to an unknown path is a log the user cannot attach.
-                    val where = runCatching { uri.lastPathSegment ?: uri.toString() }.getOrDefault("file")
-                    toast(getString(R.string.diag_saved) + " - " + where.take(64))
-                } else toast("Could not write that file: " + (outcome.exceptionOrNull()?.javaClass?.simpleName ?: ""))
+        lifecycleScope.launch {
+            val bytes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val diary0 = Diary.get()
+                runCatching { diary0?.awaitIdle() }
+                diary0?.text()?.toByteArray(Charsets.UTF_8) ?: ByteArray(0)
+            }
+            when {
+                bytes.isEmpty() -> toast(R.string.diag_nothing)
+                uri == null || result.resultCode != RESULT_OK -> toast("Not saved - the picker was closed")
+                else -> {
+                    val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { contentResolver.openOutputStream(uri)?.use { it.write(bytes) } }
+                    }
+                    if (outcome.isSuccess) {
+                        val where = runCatching { uri.lastPathSegment ?: uri.toString() }.getOrDefault("file")
+                        toast(getString(R.string.diag_saved) + " - " + where.take(64))
+                    } else toast("Could not write that file: " + (outcome.exceptionOrNull()?.javaClass?.simpleName ?: ""))
+                }
             }
         }
     }
@@ -89,8 +92,14 @@ class SettingsActivity : AppCompatActivity() {
         binding.defaultTrackingSource.setSelection(selectedSourceIndex, false)
         binding.defaultTrackingSource.contentDescription = "Default tracking source · " +
             TrackingSources.label(sources[selectedSourceIndex])
+        var initialSourceSelection = storedSource !in sources
         binding.defaultTrackingSource.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (initialSourceSelection && position == selectedSourceIndex) {
+                    initialSourceSelection = false
+                    return
+                }
+                initialSourceSelection = false
                 sources.getOrNull(position)?.let {
                     prefs.defaultTrackingSource = it
                     binding.defaultTrackingSource.contentDescription =
@@ -214,19 +223,22 @@ class SettingsActivity : AppCompatActivity() {
             renderDiary(diary)
         }
         binding.diagShare.setOnClickListener {
-            runCatching { diary.awaitIdle() }
-            val body = diary.text()
-            val collected = diary.file()?.let { it.length() > 0L } == true
-            if (body.isBlank() || !collected) {
-                toast(R.string.diag_empty_hint)
-            } else {
-                val send = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "TrackTrain diagnostic log")
-                    putExtra(Intent.EXTRA_TEXT, body)
+            lifecycleScope.launch {
+                val (body, collected) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { diary.awaitIdle() }
+                    diary.text() to (diary.file()?.let { it.length() > 0L } == true)
                 }
-                runCatching { startActivity(Intent.createChooser(send, "Share diagnostic log")) }
-                    .onFailure { toast("No app can accept plain text on this device") }
+                if (body.isBlank() || !collected) {
+                    toast(R.string.diag_empty_hint)
+                } else {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "TrackTrain diagnostic log")
+                        putExtra(Intent.EXTRA_TEXT, body)
+                    }
+                    runCatching { startActivity(Intent.createChooser(send, "Share diagnostic log")) }
+                        .onFailure { toast("No app can accept plain text on this device") }
+                }
             }
         }
         binding.diagSave.setOnClickListener {

@@ -425,7 +425,10 @@ class Diary(private val file: File) {
     fun text(limitBytes: Int = SHARE_BYTES): String {
         val header = "# TrackTrain diagnostic log\n# build-reported entries below; collected only while " +
             "the switch on the Data source screen was on.\n"
-        val all = synchronized(ring) { ring.joinToString("\n") }
+        val inMemory = synchronized(ring) { ring.joinToString("\n") }
+        val all = if (inMemory.isNotBlank()) inMemory else runCatching {
+            if (file.exists() && file.length() > 0) file.readText(Charsets.UTF_8).trimEnd('\n') else ""
+        }.getOrDefault("")
         val body = if (all.length <= limitBytes) all else all.takeLast(limitBytes)
         val truncated = if (all.length > limitBytes) "[older ${all.length - limitBytes}B omitted]\n" else ""
         return header + truncated + body + "\n"

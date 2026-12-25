@@ -478,17 +478,20 @@ class LiveViewModel(
                 }
                 if (latestProbeOrder[name] != order) return@launch
                 val now = System.currentTimeMillis()
+                val keepPriorOnFailure = result.snapshot == null && manualWimtAnswer != null
                 manualWimtResult = result
-                manualWimtIntermediate = result.intermediate
-                manualWimtSchedule = result.scheduleHalts
-                val routeForWimt = applyWimtSchedule(route, result.scheduleHalts)
+                if (!keepPriorOnFailure) {
+                    manualWimtIntermediate = result.intermediate
+                    manualWimtSchedule = result.scheduleHalts
+                }
+                val routeForWimt = applyWimtSchedule(route, if (keepPriorOnFailure) manualWimtSchedule else result.scheduleHalts)
                 val ans = result.snapshot?.let { snap ->
                     PositionEngine.locate(
                         PositionEngine.Request(routeForWimt, snap, nowMinute(now), now)
                     )
-                }
+                } ?: if (keepPriorOnFailure) manualWimtAnswer else null
                 manualWimtAnswer = ans
-                manualWimtDetail = result.detail
+                manualWimtDetail = if (keepPriorOnFailure) "${result.detail} · showing prior WIMT report" else result.detail
                 manualWimtAt = now
                 wimtCheckedAt = now
                 manualProbeMs[name] = now - probeStarted

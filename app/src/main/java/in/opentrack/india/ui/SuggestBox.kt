@@ -114,6 +114,11 @@ class SuggestBox @JvmOverloads constructor(
         get() = input.text?.toString().orEmpty()
         set(value) = setTextShown(value)
 
+    fun dismissSuggestions() {
+        pending?.let(handler::removeCallbacks)
+        showPanel(false)
+    }
+
     /** Write the visible text without invalidating a resolved code (used by tests and by "swap"). */
     fun setTextShown(value: String) {
         suppress = true
@@ -180,6 +185,7 @@ class SuggestBox @JvmOverloads constructor(
         (v.findViewById<TextView>(R.id.sugPrimary)).text = line
         (v.findViewById<TextView>(R.id.sugSecondary)).text = ""
         v.isClickable = false
+        BatteryMode.paint(v)
         panel.addView(v)
         showPanel(true)
         bringPanelIntoView()
@@ -206,6 +212,7 @@ class SuggestBox @JvmOverloads constructor(
             v.findViewById<TextView>(R.id.sugPrimary).setOnClickListener(choose)
             v.findViewById<TextView>(R.id.sugCode).setOnClickListener(choose)
             v.findViewById<TextView>(R.id.sugSecondary).setOnClickListener(choose)
+            BatteryMode.paint(v)
             panel.addView(v)
         }
         showPanel(true)

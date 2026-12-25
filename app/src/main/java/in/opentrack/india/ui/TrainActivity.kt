@@ -1101,10 +1101,11 @@ class TrainActivity : AppCompatActivity() {
             val report = ui.orgWebsiteReport!!
             val eventAt = RailTime.railMinuteToEpochMillis(vm.originDate, report.eventMinute)
             val eventAge = TableMarker.elapsedLabel((System.currentTimeMillis() - eventAt).coerceAtLeast(0))
-            binding.provenance.contentDescription = binding.provenance.contentDescription?.toString().orEmpty() +
-                ". Website station claim ${RailTime.formatRailMinute(report.eventMinute)}, " +
+            binding.provenance.contentDescription = "${m.provenanceLabel}. Website station claim ${RailTime.formatRailMinute(report.eventMinute)}, " +
                 "$eventAge old. Page checked ${RailTime.formatClockSeconds(report.pageUpdatedAt)}; " +
                 "page clock is not a train movement."
+        } else {
+            binding.provenance.contentDescription = m.provenanceLabel
         }
         // A selected website paints its own parsed past cards, never NTES's cells.
         // An intermediate without a documented stop event stays timetable-only.
@@ -1306,6 +1307,8 @@ class TrainActivity : AppCompatActivity() {
         val lastStopMarker = if (WebsiteReportDisplay.selected(ui.activeSource) &&
             ui.orgWebsiteReport?.intermediate == null)
             TableMarker.atHalt(rows, ui.orgWebsiteReport?.anchorCode, vm.originDate, now)
+        else if (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate != null)
+            null
         else if (fromOfficial)
             TableMarker.atHalt(rows, anchor, vm.originDate, now) ?: rows.lastOrNull {
                 it.source == TrackModel.MinuteSource.REPORTED
@@ -1326,6 +1329,8 @@ class TrainActivity : AppCompatActivity() {
                 (it.showDep != null || it.showArr != null) }
         val eventAt = ui.orgWebsiteReport?.let {
             RailTime.railMinuteToEpochMillis(vm.originDate, it.eventMinute)
+        } ?: ui.wimtIntermediate?.takeIf { ui.activeSource == TrackingSources.WIMT }?.let {
+            RailTime.railMinuteToEpochMillis(vm.originDate, it.eventMinute)
         } ?: if (fromOfficial) (timedHalt?.showDep ?: timedHalt?.showArr)?.let {
             RailTime.railMinuteToEpochMillis(vm.originDate, it)
         } else null
@@ -1345,17 +1350,21 @@ class TrainActivity : AppCompatActivity() {
                     "${RailTime.formatRailMinute(ui.orgWebsiteReport!!.eventMinute)}; " +
                     "page update ${RailTime.formatClock(ui.orgWebsiteReport!!.pageUpdatedAt)} is not movement"
             }
-            (ui.activeSource == "NTES (official)" || ui.activeSource == TrackingSources.WIMT) && timedHalt != null && elapsed != null -> {
-                val minute = (timedHalt.showDep ?: timedHalt.showArr)!!
+            (ui.activeSource == "NTES (official)" || ui.activeSource == TrackingSources.WIMT) &&
+                (timedHalt != null || (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate != null)) &&
+                elapsed != null -> {
+                val minute = if (ui.activeSource == TrackingSources.WIMT && ui.wimtIntermediate != null)
+                    ui.wimtIntermediate!!.eventMinute
+                else (timedHalt!!.showDep ?: timedHalt.showArr)!!
                 val clock = RailTime.formatRailMinute(minute)
                 val srcPrefix = if (ui.activeSource == TrackingSources.WIMT) "WIMT" else "Freshness"
                 binding.age.text = "$srcPrefix: $elapsed · event $clock"
                 // A new HTTP answer with the same last-stop time cannot redate the delay.
                 // This is the delay *then*, not a prediction of the train's delay now.
-                if (ui.model.delayLabel != "—") {
+                if (ui.model.delayLabel !in setOf("—", "no live feed", "delay not reported")) {
                     binding.delay.text = "${ui.model.delayLabel} · $clock"
                     binding.delay.contentDescription = "${ui.model.delayLabel} at the last " +
-                        "reported stop ${timedHalt.name} at $clock; current delay unknown"
+                        "reported stop ${timedHalt?.name ?: ui.wimtIntermediate?.name ?: ""} at $clock; current delay unknown"
                 }
             }
         }

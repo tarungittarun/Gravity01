@@ -11,7 +11,8 @@ object SharedTrainIntake {
     data class Preview(val text: String, val linkOnly: Boolean)
 
     fun preview(action: String?, mime: String?, shared: CharSequence?): Preview? {
-        if (action != Intent.ACTION_SEND || mime != "text/plain") return null
+        val baseMime = mime?.substringBefore(';')?.trim()?.lowercase()
+        if (action != Intent.ACTION_SEND || baseMime != "text/plain") return null
         // Reject, don't truncate: a truncated URL or time could look like a complete report.
         val text = shared?.toString()?.trim() ?: return null
         if (text.isEmpty() || text.length > MAX_CHARS || text.any { it == '\u0000' }) return null

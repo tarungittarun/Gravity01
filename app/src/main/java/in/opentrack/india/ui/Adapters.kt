@@ -209,11 +209,18 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
     fun departureCueAnchor(): String? = projectedLeg?.takeIf {
         DepartureCue.isCue(it.markerKind) }?.fromCode
 
+    private fun legSuppressesHaltMarker(leg: RouteBetween.LegProjection?, markerCode: String?): Boolean {
+        if (leg == null || markerCode == null) return false
+        return leg.fraction > 0f ||
+            leg.markerKind == RouteBetween.MarkerKind.SITE_INTERMEDIATE ||
+            DepartureCue.isCue(leg.markerKind) ||
+            !leg.fromCode.equals(markerCode, ignoreCase = true)
+    }
+
     fun setProjectedLeg(leg: RouteBetween.LegProjection?) {
         if (projectedLeg == leg) return
         projectedLeg = leg
-        if (DepartureCue.isCue(leg?.markerKind) &&
-            leg?.fromCode.equals(haltMarker?.code, ignoreCase = true)) haltMarker = null
+        if (legSuppressesHaltMarker(leg, haltMarker?.code)) haltMarker = null
         notifyDataSetChanged()
     }
 
@@ -233,8 +240,7 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
             // A refresh/age tick may reinstall the reported halt marker AFTER a
             // departure cue is on the leg. One train cannot occupy both places.
             val unique = value?.takeUnless { marker ->
-                DepartureCue.isCue(projectedLeg?.markerKind) &&
-                    projectedLeg?.fromCode.equals(marker.code, ignoreCase = true)
+                legSuppressesHaltMarker(projectedLeg, marker.code)
             }
             if (field != unique) {
                 val old = field?.code
@@ -507,11 +513,11 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
         holder.row.setBackgroundColor(0x00000000)
         val nextStop = currentList.getOrNull(position + 1)
         val leg = projectedLeg?.takeIf { it.fromCode.equals(s.code, true) }
-        val disclosed = expandedCode == s.code && hasPoints
+        val disclosed = expandedCode.equals(s.code, ignoreCase = true) && hasPoints
         // Pure presentation of the SAME row that already owns the locomotive.
         // A website comparison or a timetable dot cannot gain a reported clock.
         val captionMinute = (s.showDep ?: s.showArr).takeIf {
-            (expandedCode == null || batteryMode) && marker != null &&
+            (!expandedCode.equals(s.code, ignoreCase = true) || batteryMode) && marker != null &&
                 (s.source == TrackModel.MinuteSource.REPORTED && !marker.website ||
                  s.source == TrackModel.MinuteSource.SITE_REPORTED && marker.website)
         }
@@ -600,8 +606,8 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
         holder.inlineLeg.showLabels = disclosed
         // A pinned halt uses the locomotive IN its station row. Do not draw a
         // second locomotive 24dp down in the next leg (the apparent third dot).
-        holder.inlineLeg.showTrain = leg != null &&
-            !(leg.fraction == 0f && marker?.code.equals(s.code, true))
+        holder.inlineLeg.showTrain = leg != null && marker == null &&
+            !(leg.fraction == 0f && haltMarker?.code.equals(s.code, true))
         holder.inlineLeg.distanceKm = nextStop?.let { (it.kmFromOrigin - s.kmFromOrigin).coerceAtLeast(0) } ?: 0
         holder.inlineLeg.ageSeconds = if (leg != null &&
             leg.markerKind != RouteBetween.MarkerKind.PROJECTED) legAgeSeconds else null
@@ -708,14 +714,15 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
             else if (mapUnavailable) onMapUnavailable?.invoke(s.code)
 
         }
-        holder.row.setOnClickListener { onLegTap() }
-        holder.row.isClickable = hasPoints || mapUnavailable
+        val rowInteractive = !batteryMode && (hasPoints || mapUnavailable)
+        holder.row.setOnClickListener { if (rowInteractive) onLegTap() }
+        holder.row.isClickable = rowInteractive
         // The line, dots, blank leg and caption are all one tap target, not only
         // the station name or tiny Hide button. A second tap folds the same leg.
-        holder.inlineLegGroup.isClickable = hasPoints || mapUnavailable
-        holder.inlineLegGroup.setOnClickListener { onLegTap() }
-        holder.inlineLeg.isClickable = hasPoints || mapUnavailable
-        holder.inlineLeg.setOnClickListener { onLegTap() }
+        holder.inlineLegGroup.isClickable = rowInteractive
+        holder.inlineLegGroup.setOnClickListener { if (rowInteractive) onLegTap() }
+        holder.inlineLeg.isClickable = rowInteractive
+        holder.inlineLeg.setOnClickListener { if (rowInteractive) onLegTap() }
         if (batteryMode) {
             // Keep both arrival/departure rows legible without a four-times-per-row
             // animated arrow. A/D are literal text, not a moving icon.
@@ -763,9 +770,9 @@ class StopAdapter : ListAdapter<TrackModel.Stop, StopAdapter.Holder>(DIFF) {
             "${holder.schedArr.contentDescription}; ${holder.schedDep.contentDescription}; " +
             "${holder.liveArr.contentDescription}; ${holder.liveDep.contentDescription}" +
             when {
-                hasPoints -> "; tap to ${if (disclosed) "hide" else "show"} " +
+                !batteryMode && hasPoints -> "; tap to ${if (disclosed) "hide" else "show"} " +
                     "${available.size} intermediate stations"
-                mapUnavailable -> "; intermediate map unavailable; tap for details"
+                !batteryMode && mapUnavailable -> "; intermediate map unavailable; tap for details"
                 else -> ""
             }
     }
@@ -893,7 +900,7 @@ object RowText {
     fun dayNames(mask: Int): String {
         val names = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
         val bits = ArrayList<String>(7)
-        for (i in 0..6) if (mask and (1 shl (6 - i)) != 0) bits += names[i]
+        for (i in 0..6) if (mask and (1 shl ((i + 1) % 7)) != 0) bits += names[i]
         return when (bits.size) {
             7 -> "daily"
             0 -> "not scheduled"

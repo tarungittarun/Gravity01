@@ -259,6 +259,8 @@ class MainActivity : AppCompatActivity() {
         val (ac, bc) = binding.fromBox.resolvedCode to binding.toBox.resolvedCode
         binding.fromBox.setTextShown(b); binding.fromBox.resolvedCode = bc
         binding.toBox.setTextShown(a); binding.toBox.resolvedCode = ac
+        binding.fromBox.dismissSuggestions()
+        binding.toBox.dismissSuggestions()
         // Swap sits below both fields. On a short/large-font screen the new values
         // would otherwise be above the viewport, so bring them back into view.
         (getSystemService(INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
@@ -421,15 +423,24 @@ class MainActivity : AppCompatActivity() {
         } else setSearchCollapsed(false)
         val head = when (report.reason) {
             TrainFinder.Reason.OK -> {
-                val pair = listOfNotNull(report.from?.code, report.to?.code).joinToString(" → ")
-                getString(R.string.trains_between, report.hits.size,
-                    report.from?.name ?: pair, report.to?.name ?: pair) +
-                    (report.notRunningOnDate.takeIf { it > 0 }
-                        ?.let { " · $it do not run on that date" } ?: "")
+                if (report.from == null && report.to == null) {
+                    val n = report.hits.size
+                    "$n ${if (n == 1) "train" else "trains"} matching query"
+                } else {
+                    val pair = listOfNotNull(report.from?.code, report.to?.code).joinToString(" → ")
+                    getString(R.string.trains_between, report.hits.size,
+                        report.from?.name ?: pair, report.to?.name ?: pair) +
+                        (report.notRunningOnDate.takeIf { it > 0 }
+                            ?.let { " · $it do not run on that date" } ?: "")
+                }
             }
             TrainFinder.Reason.STATION_NOT_FOUND -> getString(R.string.err_station_unknown)
             TrainFinder.Reason.NO_DIRECT_TRAINS ->
-                getString(R.string.err_no_direct) + (report.notRunningHint?.let { " — $it" } ?: "")
+                if (report.from == null && report.to == null) {
+                    "No matching train in the offline timetable for this date. Check the train number or adjust the date."
+                } else {
+                    getString(R.string.err_no_direct) + (report.notRunningHint?.let { " — $it" } ?: "")
+                }
             TrainFinder.Reason.WRONG_DATE ->
                 report.notRunningHint ?: getString(R.string.err_wrong_date)
             TrainFinder.Reason.SAME_STATION -> getString(R.string.err_same_station)

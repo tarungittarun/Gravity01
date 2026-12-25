@@ -277,42 +277,43 @@ class MainViewModel(private val app: App) : ViewModel() {
      * origin→destination leg so the row is as informative as a station-pair result. The user gets the
      * same tap-through to live tracking either way.
      */
-    private suspend fun trainReport(repo: RailRepository, query: String): TrainFinder.Report {
-        val summaries = repo.queries.findTrains(query)
-        val hits = ArrayList<TrainHit>(summaries.size)
-        for (sm in summaries) {
-            val route = repo.queries.route(sm.no) ?: continue
-            val first = route.stops.firstOrNull()
-            val last = route.stops.lastOrNull()
-            if (first == null || last == null) continue
-            val board = first.departureMin ?: first.arrivalMin ?: 0
-            val alight = last.arrivalMin ?: last.departureMin ?: board
-            // "for -24..+24 h" still applies in number mode: pick the run nearest the target instant.
-            val target = targetEpochDay * RailTime.MINUTES_PER_DAY + targetMinuteOfDay
-            val origin = pickOrigin(target, board)
-            if (!RailTime.runsOn(sm.runDays, RailTime.istWeekdayOfEpochDay(origin))) continue
-            hits += TrainHit(
-                trainNo = sm.no, trainName = sm.name, trainType = sm.type,
-                originDateEpochDay = origin, boardMinute = board, alightMinute = alight,
-                fromCode = route.srcCode, toCode = route.dstCode,
-                fromSeq = first.seq, toSeq = last.seq,
-                distanceKm = (last.schedKm - first.schedKm).coerceAtLeast(0),
-                runDays = sm.runDays,
+    private suspend fun trainReport(repo: RailRepository, query: String): TrainFinder.Report =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val summaries = repo.queries.findTrains(query)
+            val hits = ArrayList<TrainHit>(summaries.size)
+            for (sm in summaries) {
+                val route = repo.queries.route(sm.no) ?: continue
+                val first = route.stops.firstOrNull()
+                val last = route.stops.lastOrNull()
+                if (first == null || last == null) continue
+                val board = first.departureMin ?: first.arrivalMin ?: 0
+                val alight = last.arrivalMin ?: last.departureMin ?: board
+                // "for -24..+24 h" still applies in number mode: pick the running origin nearest the target instant.
+                val target = targetEpochDay * RailTime.MINUTES_PER_DAY + targetMinuteOfDay
+                val origin = pickOrigin(target, board, sm.runDays) ?: continue
+                hits += TrainHit(
+                    trainNo = sm.no, trainName = sm.name, trainType = sm.type,
+                    originDateEpochDay = origin, boardMinute = board, alightMinute = alight,
+                    fromCode = route.srcCode, toCode = route.dstCode,
+                    fromSeq = first.seq, toSeq = last.seq,
+                    distanceKm = (last.schedKm - first.schedKm).coerceAtLeast(0),
+                    runDays = sm.runDays,
+                )
+            }
+            TrainFinder.Report(
+                from = null, to = null, hits = hits,
+                reason = if (hits.isEmpty()) TrainFinder.Reason.NO_DIRECT_TRAINS else TrainFinder.Reason.OK,
             )
         }
-        return TrainFinder.Report(
-            from = null, to = null, hits = hits,
-            reason = if (hits.isEmpty()) TrainFinder.Reason.NO_DIRECT_TRAINS else TrainFinder.Reason.OK,
-        )
-    }
 
-    /** Origin date whose boarding time is closest to the target inside the ±24 h window. */
-    private fun pickOrigin(targetEpochMinute: Long, boardMinute: Int): Long {
+    /** Origin date whose boarding time is closest to the target inside the ±24 h window and runs on that day. */
+    private fun pickOrigin(targetEpochMinute: Long, boardMinute: Int, runDays: Int?): Long? {
         val base = targetEpochDay - Math.floorDiv(boardMinute.toLong(), RailTime.MINUTES_PER_DAY.toLong())
-        var best = base
+        var best: Long? = null
         var bestDelta = Long.MAX_VALUE
         for (delta in -1L..1L) {
             val origin = base + delta
+            if (!RailTime.runsOn(runDays, RailTime.istWeekdayOfEpochDay(origin))) continue
             val boardEpoch = origin * RailTime.MINUTES_PER_DAY + boardMinute
             val d = kotlin.math.abs(boardEpoch - targetEpochMinute)
             if (d < bestDelta) { bestDelta = d; best = origin }

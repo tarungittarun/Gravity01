@@ -27,11 +27,10 @@ object TrainResultsDisplay {
         }
     }
 
-    /** Timetable mask: Sunday is bit 0; Monday bit 6 through Saturday bit 1. */
+    /** Timetable mask: Sunday is bit 0; Monday bit 1 through Saturday bit 6. */
     fun active(mask: Int, sundayFirstIndex: Int): Boolean {
         require(sundayFirstIndex in 0..6)
-        val bit = if (sundayFirstIndex == 0) 0 else 7 - sundayFirstIndex
-        return mask and (1 shl bit) != 0
+        return mask and (1 shl sundayFirstIndex) != 0
     }
 
     /** Always show S M T W T F S, with ONLY the operating days underlined. */
