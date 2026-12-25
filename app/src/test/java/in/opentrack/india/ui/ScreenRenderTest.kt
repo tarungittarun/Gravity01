@@ -925,7 +925,7 @@ Render.save("01-track-schedule", shot.bitmap)
             runEpochDay = runDay,
             positionOnly = true,
             note = "Where Is My Train live feed",
-        )
+        ).copy(provenanceLabel = "LIVE · Where Is My Train")
         // Verify real ACTUAL != TIMETABLE (e.g. TK 16:00/16:02 sched vs 16:21/16:26 actual)
         val tkRow = m.rows.first { it.code == "TK" }
         assertEquals(960, tkRow.schedArr)

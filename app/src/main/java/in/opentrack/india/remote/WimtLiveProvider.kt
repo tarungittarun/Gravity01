@@ -171,6 +171,14 @@ object WimtLiveProvider {
             val schDepAligned = schDepHm?.let { alignMonotonic(it, schArrAligned ?: lastSchMin, stopOnRoute?.departureMin) }
             lastSchMin = schDepAligned ?: schArrAligned ?: lastSchMin
 
+            // WIMT sets stops=true on non-commercial curStn passing points (e.g. KRNH) without sno/gtfs_sno.
+            val isCommercialHalt = stopsFlag && (
+                stopOnRoute != null ||
+                    row.has("sno") ||
+                    row.has("gtfs_sno") ||
+                    (schArrAligned != null && schDepAligned != null && schArrAligned != schDepAligned)
+                )
+
             val distKm = (row.opt("distance") as? Number)?.toInt()
                 ?: (row.opt("distance_from_source") as? Number)?.toInt()
             val rawStnName = row.optString("station_name").takeIf { it.isNotBlank() && it != "null" }
@@ -185,7 +193,7 @@ object WimtLiveProvider {
                 distanceKm = distKm,
                 platform = pf,
                 stationName = resolvedStnName,
-                stopsHere = stopsFlag,
+                stopsHere = isCommercialHalt,
             )
 
             // Arrival and departure times: only parse as actuals if NOT an ETA forecast.
