@@ -114,85 +114,117 @@ object WimtLiveProvider {
         val updateIso = root.optString("lastUpdateIsoDate")
         val updateMillis = parseIsoMillis(updateIso) ?: nowMillis
 
+        // Pre-locate curStn index so rows after curStn (even if missing source="eta")
+        // are never misread as observed past arrivals/departures.
+        var curStnIdx = -1
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val code = row.optString("station_code").uppercase(Locale.ENGLISH)
+            if (code.isNotBlank() && (code.equals(curStnCode, true) || row.optBoolean("curStn", false))) {
+                curStnIdx = i
+                break
+            }
+        }
+
         val perStop = mutableMapOf<String, LiveStopFields>()
         val lines = mutableMapOf<String, String>()
         val intermediateStops = mutableListOf<StopRow>()
         val scheduleHalts = mutableMapOf<String, WimtScheduleHalt>()
 
         var curStnDeparted = false
-        var curStnIdx = -1
         var lastDepartedRouteCode: String? = null
         var lastArrivedRouteCode: String? = null
         var lastDelay = 0
+        var lastSchMin: Int? = null
 
         for (i in 0 until rows.length()) {
             val row = rows.optJSONObject(i) ?: continue
             val code = row.optString("station_code").uppercase(Locale.ENGLISH)
             if (code.isBlank()) continue
 
-            val isCur = code.equals(curStnCode, true) || row.optBoolean("curStn", false)
-            if (isCur) {
-                curStnIdx = i
-            }
-
-            // WIMT marks unreached future halts with source: "eta".
-            val isEta = row.optString("source").equals("eta", ignoreCase = true)
+            val isCur = i == curStnIdx
             val departed = row.optBoolean("departed", false)
             if (isCur && departed) {
                 curStnDeparted = true
             }
 
+            // WIMT marks unreached future halts with source: "eta". Also guard rows strictly
+            // after curStnIdx when departed is false so stale/echoed future clocks never leak.
+            val isEta = row.optString("source").equals("eta", ignoreCase = true) ||
+                (curStnIdx >= 0 && i > curStnIdx && !departed)
+
             val stopOnRoute = route.stops.firstOrNull { it.code.equals(code, true) }
             val stopsFlag = row.optBoolean("stops", true)
 
-            // Arrival and departure times: only parse as actuals if NOT an ETA forecast
-            val rawArr = if (!isEta) row.optString("actual_arrival_time").takeIf { it.isNotBlank() } else null
-            val rawDep = if (!isEta) row.optString("actual_departure_time").takeIf { it.isNotBlank() } else null
+            // Parse scheduled times and keep them monotonic across midnight / Day-2+ runs.
+            val schArrHm = RailTime.parseHm(row.optString("sch_arrival_time").takeIf { it.isNotBlank() && it != "null" })
+            val schDepHm = RailTime.parseHm(row.optString("sch_departure_time").takeIf { it.isNotBlank() && it != "null" })
+            val schArrAligned = schArrHm?.let { alignMonotonic(it, lastSchMin, stopOnRoute?.arrivalMin) }
+            val schDepAligned = schDepHm?.let { alignMonotonic(it, schArrAligned ?: lastSchMin, stopOnRoute?.departureMin) }
+            lastSchMin = schDepAligned ?: schArrAligned ?: lastSchMin
 
-            val actArrHm = RailTime.parseHm(rawArr)
-            val actDepHm = RailTime.parseHm(rawDep)
-
-            val arrMin = RailTime.alignClock(actArrHm, stopOnRoute?.arrivalMin)
-            val depMin = RailTime.alignClock(actDepHm, stopOnRoute?.departureMin)
-
-            val schArrHm = RailTime.parseHm(row.optString("sch_arrival_time").takeIf { it.isNotBlank() })
-            val schDepHm = RailTime.parseHm(row.optString("sch_departure_time").takeIf { it.isNotBlank() })
             val distKm = (row.opt("distance") as? Number)?.toInt()
                 ?: (row.opt("distance_from_source") as? Number)?.toInt()
             val pf = row.optString("platform").takeIf { it.isNotBlank() && it != "null" }
                 ?: row.optJSONArray("platform_info")?.optJSONObject(0)?.optString("platform_number")
+                    ?.takeIf { it.isNotBlank() && it != "null" }
             scheduleHalts[code] = WimtScheduleHalt(
                 code = code,
-                schArrMin = schArrHm,
-                schDepMin = schDepHm,
+                schArrMin = schArrAligned,
+                schDepMin = schDepAligned,
                 distanceKm = distKm,
                 platform = pf,
             )
+
+            // Arrival and departure times: only parse as actuals if NOT an ETA forecast.
+            val rawArr = if (!isEta) row.optString("actual_arrival_time").takeIf { it.isNotBlank() && it != "null" } else null
+            val rawDep = if (!isEta) row.optString("actual_departure_time").takeIf { it.isNotBlank() && it != "null" } else null
+
+            val actArrHm = RailTime.parseHm(rawArr)
+            val actDepHm = RailTime.parseHm(rawDep)
+
+            // Align observed clocks against WIMT's own aligned schedule first (not stale refdb).
+            val arrAnchor = schArrAligned ?: stopOnRoute?.arrivalMin
+            val depAnchor = schDepAligned ?: stopOnRoute?.departureMin
+            val arrMin = RailTime.alignClock(actArrHm, arrAnchor)
+            val rawDepMin = RailTime.alignClock(actDepHm, depAnchor)
+
+            // WIMT sometimes echoes sch_departure_time inside actual_departure_time for an
+            // un-departed current station (e.g. MLSA: arr 16:27, echoed dep 16:08, departed=null).
+            // Never treat an un-departed current halt or negative dwell as an observed departure.
+            val depIsValid = rawDepMin != null &&
+                !(isCur && !departed) &&
+                (arrMin == null || rawDepMin >= arrMin)
+            val depMin = if (depIsValid) rawDepMin else null
 
             val rawDelayArr = (row.opt("delay_in_arrival") as? Number)?.toInt()
             val rawDelayDep = (row.opt("delay_in_departure") as? Number)?.toInt()
 
             val delayArr = rawDelayArr?.takeIf { it != 0 }
-                ?: if (actArrHm != null && schArrHm != null) (actArrHm - schArrHm).coerceIn(-120, 1440) else rawDelayArr
-            val delayDep = rawDelayDep?.takeIf { it != 0 }
-                ?: if (actDepHm != null && schDepHm != null) (actDepHm - schDepHm).coerceIn(-120, 1440) else rawDelayDep
+                ?: if (actArrHm != null && schArrHm != null) RailTime.clockDelta(actArrHm, schArrHm)
+                else if (arrMin != null && arrAnchor != null) arrMin - arrAnchor
+                else rawDelayArr
+            val delayDep = if (depMin == null) null else rawDelayDep?.takeIf { it != 0 }
+                ?: if (actDepHm != null && schDepHm != null) RailTime.clockDelta(actDepHm, schDepHm)
+                else if (depAnchor != null) depMin - depAnchor
+                else rawDelayDep
 
             if (stopOnRoute != null) {
-                if (departed || rawDep != null) {
+                if (departed || (!isCur && depMin != null)) {
                     lastDepartedRouteCode = code
                     if (delayDep != null) lastDelay = delayDep
                     else if (delayArr != null) lastDelay = delayArr
-                } else if (!isEta && rawArr != null) {
+                } else if (!isEta && arrMin != null) {
                     lastArrivedRouteCode = code
                     if (delayArr != null) lastDelay = delayArr
                 }
             } else if (!stopsFlag || !route.stops.any { it.code.equals(code, true) }) {
                 val rawName = row.optString("station_name").takeIf { it.isNotBlank() && it != "null" }
                 val resolvedName = rawName ?: stationNameLookup?.invoke(code) ?: code
-                val dist = (row.opt("distance") as? Number)?.toInt() ?: -1
+                val dist = distKm ?: -1
                 intermediateStops.add(StopRow(
                     seq = 0, code = code, name = resolvedName, state = null, lat = null, lon = null,
-                    arrivalMin = schArrHm, departureMin = schDepHm, journeyDay = 1, schedKm = dist,
+                    arrivalMin = schArrAligned, departureMin = schDepAligned, journeyDay = 1, schedKm = dist,
                     isHalt = false,
                 ))
             }
@@ -241,19 +273,21 @@ object WimtLiveProvider {
             val prec = precCode ?: lastDepartedRouteCode ?: route.stops.first().code
             val foll = follCode ?: route.stops.firstOrNull { it.seq > (route.stops.firstOrNull { s -> s.code.equals(prec, true) }?.seq ?: 1) }?.code ?: prec
 
-            val actArrHm = RailTime.parseHm(curRow?.optString("actual_arrival_time"))
-            val schArrHm = RailTime.parseHm(curRow?.optString("sch_arrival_time"))
-            val actDepHm = RailTime.parseHm(curRow?.optString("actual_departure_time"))
-            val schDepHm = RailTime.parseHm(curRow?.optString("sch_departure_time"))
+            val curSched = scheduleHalts[curStnCode]
+            val curFields = perStop[curStnCode]
+            val actArrHm = RailTime.parseHm(curRow?.optString("actual_arrival_time")?.takeIf { it.isNotBlank() && it != "null" })
+            val schArrHm = RailTime.parseHm(curRow?.optString("sch_arrival_time")?.takeIf { it.isNotBlank() && it != "null" })
 
             val curDelay = (curRow?.opt("delay_in_arrival") as? Number)?.toInt()?.takeIf { it != 0 }
                 ?: (curRow?.opt("delay_in_departure") as? Number)?.toInt()?.takeIf { it != 0 }
-                ?: if (actArrHm != null && schArrHm != null) (actArrHm - schArrHm).coerceIn(-120, 1440)
-                else lastDelay
+                ?: if (actArrHm != null && schArrHm != null) RailTime.clockDelta(actArrHm, schArrHm)
+                else curFields?.delayArrivalMin
+                ?: lastDelay
 
             val rawName = curRow?.optString("station_name")?.takeIf { it.isNotBlank() && it != "null" }
             val name = rawName ?: stationNameLookup?.invoke(curStnCode) ?: curStnCode
-            val dist = (curRow?.opt("distance") as? Number)?.toInt() ?: -1
+            val dist = curSched?.distanceKm ?: -1
+            val alignedActual = curFields?.actualArrivalMin ?: curFields?.actualDepartureMin
 
             WimtIntermediate(
                 code = curStnCode,
@@ -261,10 +295,10 @@ object WimtLiveProvider {
                 precedingHalt = prec,
                 followingHalt = foll,
                 mapKm = dist,
-                scheduledMinute = schArrHm ?: schDepHm,
-                actualMinute = actArrHm ?: actDepHm,
+                scheduledMinute = curSched?.schArrMin ?: curSched?.schDepMin,
+                actualMinute = alignedActual,
                 delayMin = curDelay,
-                eventMinute = actArrHm ?: actDepHm ?: schArrHm ?: schDepHm,
+                eventMinute = alignedActual,
             )
         } else null
 
@@ -283,6 +317,7 @@ object WimtLiveProvider {
 
         val anchorCode = anchorStop.code
         val anchorSeq = anchorStop.seq
+        val anchorSched = scheduleHalts[anchorCode]
 
         val event = when {
             wimtIntermediate != null -> StopStatus.DEPARTED
@@ -292,7 +327,7 @@ object WimtLiveProvider {
         }
 
         val eventMin = if (wimtIntermediate != null) {
-            wimtIntermediate.actualMinute ?: wimtIntermediate.eventMinute
+            wimtIntermediate.actualMinute ?: perStop[anchorCode]?.actualDepartureMin ?: perStop[anchorCode]?.actualArrivalMin
         } else if (isDeparted) {
             perStop[anchorCode]?.actualDepartureMin ?: perStop[anchorCode]?.actualArrivalMin
         } else {
@@ -309,7 +344,8 @@ object WimtLiveProvider {
             atName = anchorStop.name,
             event = event,
             eventMinute = eventMin,
-            scheduledMinuteAtEvent = anchorStop.departureMin ?: anchorStop.arrivalMin,
+            scheduledMinuteAtEvent = anchorSched?.schDepMin ?: anchorSched?.schArrMin
+                ?: anchorStop.departureMin ?: anchorStop.arrivalMin,
             nextCode = wimtIntermediate?.followingHalt ?: route.stops.firstOrNull { it.seq > anchorSeq }?.code,
             expectedNextMinute = null,
             delayMinutes = effectiveDelay,
@@ -330,13 +366,38 @@ object WimtLiveProvider {
         return Result(snapshot, detail, lines, body, wimtIntermediate, intermediateStops, scheduleHalts)
     }
 
+    /**
+     * Keep parsed clock-of-day minutes monotonic across midnight/multi-day runs.
+     * Prefer the previous row's cumulative minute when present; otherwise align to the
+     * commercial timetable stop's minute so Day-2+ stops stay >= 1440.
+     */
+    private fun alignMonotonic(clockHm: Int, prevMin: Int?, routeRefMin: Int?): Int {
+        if (prevMin != null) {
+            var v = Math.floorMod(clockHm, RailTime.MINUTES_PER_DAY)
+            while (v < prevMin - 120) v += RailTime.MINUTES_PER_DAY
+            return v
+        }
+        return RailTime.alignClock(clockHm, routeRefMin) ?: clockHm
+    }
+
     private fun parseIsoMillis(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
         return try {
-            val clean = if (iso.length > 19) iso.substring(0, 19) else iso
+            val trimmed = iso.trim()
+            if (trimmed.length < 19) return null
+            val core = trimmed.substring(0, 19)
+            val tail = trimmed.substring(19)
+            val tz = when {
+                tail.endsWith("Z", ignoreCase = true) -> TimeZone.getTimeZone("UTC")
+                Regex("""([+-]\d{2}:\d{2})$""").find(tail) != null -> {
+                    val off = Regex("""([+-]\d{2}:\d{2})$""").find(tail)!!.groupValues[1]
+                    TimeZone.getTimeZone("GMT$off")
+                }
+                else -> TimeZone.getTimeZone("Asia/Kolkata")
+            }
             SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.ENGLISH).apply {
-                timeZone = TimeZone.getTimeZone("Asia/Kolkata")
-            }.parse(clean)?.time
+                timeZone = tz
+            }.parse(core)?.time
         } catch (e: Exception) {
             null
         }

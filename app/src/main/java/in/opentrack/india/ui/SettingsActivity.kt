@@ -83,10 +83,12 @@ class SettingsActivity : AppCompatActivity() {
             override fun getDropDownView(position: Int, convertView: View?, parent: android.view.ViewGroup): View =
                 super.getDropDownView(position, convertView, parent).also { BatteryMode.paint(it) }
         }
-        binding.defaultTrackingSource.setSelection(sources.indexOf(
-            TrackingSources.valid(prefs.defaultTrackingSource)), false)
+        val storedSource = TrackingSources.valid(prefs.defaultTrackingSource)
+        val selectedSourceIndex = sources.indexOf(storedSource).takeIf { it >= 0 }
+            ?: sources.indexOf(TrackingSources.WIMT).coerceAtLeast(0)
+        binding.defaultTrackingSource.setSelection(selectedSourceIndex, false)
         binding.defaultTrackingSource.contentDescription = "Default tracking source · " +
-            TrackingSources.label(TrackingSources.valid(prefs.defaultTrackingSource))
+            TrackingSources.label(sources[selectedSourceIndex])
         binding.defaultTrackingSource.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 sources.getOrNull(position)?.let {

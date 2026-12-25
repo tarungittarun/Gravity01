@@ -264,6 +264,8 @@ class LiveViewModel(
     private var manualWimtResult: `in`.opentrack.india.remote.WimtLiveProvider.Result? = null
     private var manualWimtIntermediate: `in`.opentrack.india.remote.WimtLiveProvider.WimtIntermediate? = null
     private var manualWimtSchedule: Map<String, `in`.opentrack.india.remote.WimtLiveProvider.WimtScheduleHalt> = emptyMap()
+    private var originalBaseRoute: TrainRoute? = null
+    private var lastEffectiveWimtRoute: TrainRoute? = null
     private var manualWimtAt = 0L
     private var manualWimtDetail: String? = null
     private var manualProbeJob: Job? = null
@@ -465,7 +467,7 @@ class LiveViewModel(
             val job = viewModelScope.launch {
                 if (select) _mirrorState.postValue("Checking Where Is My Train…")
                 val u = _ui.value ?: return@launch
-                val route = u.staticRoute ?: u.route
+                val route = if (u.route === lastEffectiveWimtRoute) originalBaseRoute ?: u.route else u.route
                 val repo = repo()
                 val result = withContext(Dispatchers.IO) {
                     val staticMap = u.staticRoute
@@ -479,17 +481,7 @@ class LiveViewModel(
                 manualWimtResult = result
                 manualWimtIntermediate = result.intermediate
                 manualWimtSchedule = result.scheduleHalts
-                val routeForWimt = if (result.scheduleHalts.isNotEmpty()) {
-                    route.copy(stops = route.stops.map { stop ->
-                        val w = result.scheduleHalts[stop.code.uppercase()]
-                        if (w != null && (w.schArrMin != null || w.schDepMin != null)) {
-                            stop.copy(
-                                arrivalMin = w.schArrMin ?: stop.arrivalMin,
-                                departureMin = w.schDepMin ?: stop.departureMin
-                            )
-                        } else stop
-                    })
-                } else route
+                val routeForWimt = applyWimtSchedule(route, result.scheduleHalts)
                 val ans = result.snapshot?.let { snap ->
                     PositionEngine.locate(
                         PositionEngine.Request(routeForWimt, snap, nowMinute(now), now)
@@ -1762,17 +1754,16 @@ class LiveViewModel(
             provenance = SourceKind.OFFLINE_SCHEDULE, anchorSeq = 0, nextSeq = 0,
             fraction = 0f, delayMinutes = null, etaNextMinute = null, feedStampMillis = null)
         else pos
+        val baseRoute = if (route === lastEffectiveWimtRoute) originalBaseRoute ?: route else {
+            originalBaseRoute = route
+            route
+        }
         val r = if (wimtSelected && manualWimtSchedule.isNotEmpty()) {
-            route.copy(stops = route.stops.map { stop ->
-                val w = manualWimtSchedule[stop.code.uppercase()]
-                if (w != null && (w.schArrMin != null || w.schDepMin != null)) {
-                    stop.copy(
-                        arrivalMin = w.schArrMin ?: stop.arrivalMin,
-                        departureMin = w.schDepMin ?: stop.departureMin
-                    )
-                } else stop
-            })
-        } else route
+            applyWimtSchedule(baseRoute, manualWimtSchedule).also { lastEffectiveWimtRoute = it }
+        } else {
+            lastEffectiveWimtRoute = null
+            baseRoute
+        }
         val model = TrackModel.build(
             route = r, pos = tablePos,
             perStop = if (wimtSelected && wimtAns != null) wimtAns.perStop
@@ -1842,9 +1833,9 @@ class LiveViewModel(
         // while the screen kept saying "schedule only". Erail's refusal no longer buries a
         // witness that spoke.
         val selectedMirror = mirrorActiveSource in setOf(RunningStatusMirror.SOURCE,
-            ConfirmTktMirror.SOURCE, TrackingSources.WIMT, "last known")
-        val overlayStops = if ((freshShift() || mirrorActiveSource == TrackingSources.WIMT) && selectedMirror &&
-            (pos.provenance != SourceKind.PROVIDER_NTES || selectedMirrorForTable || mirrorActiveSource == TrackingSources.WIMT))
+            ConfirmTktMirror.SOURCE, "last known")
+        val overlayStops = if (freshShift() && selectedMirror &&
+            (pos.provenance != SourceKind.PROVIDER_NTES || selectedMirrorForTable))
             mirrorStops[mirrorActiveSource].orEmpty() else emptyList()
         val withActuals = when {
             orgReport != null -> WebsiteReportDisplay.rows(labelled, orgReport)
@@ -1861,6 +1852,7 @@ class LiveViewModel(
         val ntesActualCount = answer.perStop.values.count {
             it.actualArrivalMin != null || it.actualDepartureMin != null
         }
+        val wimtStale = manualWimtAt > 0L && now - manualWimtAt > PositionEngine.STALE_MS
         val sourceNames = linkedMapOf(
             "NTES (official)" to (if (answer.position.provenance == SourceKind.PROVIDER_NTES && ntesActualCount > 0)
                 "live" to "$ntesActualCount stops with actual minutes"
@@ -1871,7 +1863,8 @@ class LiveViewModel(
                 ?: ("none" to "not answered yet")),
             TrackingSources.WIMT to (if (manualWimtAnswer != null) {
                 val count = manualWimtAnswer?.perStop?.size ?: 0
-                "live" to (manualWimtDetail ?: "$count stops reported live")
+                (if (wimtStale) "last-known" else "live") to
+                    (manualWimtDetail ?: "$count stops reported live")
             } else if (manualWimtDetail != null) {
                 "unverified" to manualWimtDetail!!
             } else {
@@ -2170,6 +2163,21 @@ class LiveViewModel(
             ),
             segments = emptyList(),
         )
+
+        internal fun applyWimtSchedule(
+            route: TrainRoute,
+            schedule: Map<String, `in`.opentrack.india.remote.WimtLiveProvider.WimtScheduleHalt>,
+        ): TrainRoute {
+            if (schedule.isEmpty()) return route
+            return route.copy(stops = route.stops.map { stop ->
+                val w = schedule[stop.code.uppercase()]
+                if (w != null && (w.schArrMin != null || w.schDepMin != null)) {
+                    val arr = w.schArrMin?.let { RailTime.alignClock(it, stop.arrivalMin ?: it) } ?: stop.arrivalMin
+                    val dep = w.schDepMin?.let { RailTime.alignClock(it, stop.departureMin ?: arr ?: it) } ?: stop.departureMin
+                    stop.copy(arrivalMin = arr, departureMin = dep)
+                } else stop
+            })
+        }
 
         private fun slip(actual: Int, scheduled: Int): Int =
             Math.floorMod(actual - scheduled + 720, 1440) - 720
