@@ -416,4 +416,32 @@ class WimtLiveProviderTest {
         assertNull(result.snapshot!!.perStop["TTR"]!!.actualDepartureMin)
         assertEquals("1", result.snapshot!!.perStop["TTR"]!!.platform)
     }
+
+    @Test
+    fun applyWimtScheduleInsertsMissingCommercialHaltsAndUpdatesTimes() {
+        val refdbRoute = route.copy(
+            trainNo = "20651",
+            stops = listOf(
+                stop(1, "SMET", "SHIVAMOGGA TOWN", 1180, 1185, 274),
+                stop(2, "ANF", "ANANDAPURAM", 1238, 1240, 329),
+                stop(3, "TLGP", "TALGUPPA", 1305, null, 371),
+            ),
+        )
+        val wimtHalts = linkedMapOf(
+            "SMET" to WimtLiveProvider.WimtScheduleHalt("SMET", 1145, 1150, 274, "1", "Shivamogga Town", stopsHere = true),
+            "KMSI" to WimtLiveProvider.WimtScheduleHalt("KMSI", 1170, 1171, null, "1", "Kumsi", stopsHere = true),
+            "MLSA" to WimtLiveProvider.WimtScheduleHalt("MLSA", 1178, 1178, null, null, "Mallasandra", stopsHere = false),
+            "ANF" to WimtLiveProvider.WimtScheduleHalt("ANF", 1203, 1205, 329, "1", "Anandapuram", stopsHere = true),
+            "TLGP" to WimtLiveProvider.WimtScheduleHalt("TLGP", 1305, 1305, 371, "1", "Talguppa", stopsHere = true),
+        )
+        val synced = `in`.opentrack.india.ui.LiveViewModel.applyWimtSchedule(refdbRoute, wimtHalts)
+        // KMSI (commercial halt) inserted between SMET and ANF; MLSA (stopsHere=false) NOT inserted as commercial stop.
+        assertEquals(listOf("SMET", "KMSI", "ANF", "TLGP"), synced.stops.map { it.code })
+        assertEquals(listOf(1, 2, 3, 4), synced.stops.map { it.seq })
+        assertEquals(1145, synced.stops[0].arrivalMin)
+        assertEquals(1170, synced.stops[1].arrivalMin)
+        assertEquals("Kumsi", synced.stops[1].name)
+        assertTrue(synced.stops[1].schedKm in 274..329)
+        assertEquals(3, synced.segments.size)
+    }
 }

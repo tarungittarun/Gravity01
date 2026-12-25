@@ -2024,9 +2024,19 @@ class LiveViewModel(
             actualsLate = if (mirrorActiveSource == TrackingSources.WIMT && manualWimtAnswer != null)
                 manualWimtIntermediate?.delayMin ?: manualWimtAnswer?.position?.delayMinutes
                 else receipt?.first,
-            sourcesLine = if (mirrorActiveSource == TrackingSources.WIMT && manualWimtAnswer != null)
-                manualWimtDetail ?: "Where Is My Train live feed"
-                else if (verified != null) mirrorSources else null,
+            sourcesLine = if (mirrorActiveSource == TrackingSources.WIMT && manualWimtAnswer != null) {
+                val snap = manualWimtAnswer?.position
+                val ageMin = ((now - (snap?.feedStampMillis ?: manualWimtAt)).coerceAtLeast(0L) / 60_000L)
+                val ageStr = if (ageMin <= 0L) "updated just now" else "updated ${ageMin}m ago"
+                val evMin = manualWimtIntermediate?.eventMinute ?: manualWimtAnswer?.perStop?.get(
+                    manualWimtAnswer?.anchorStopCode
+                )?.let { it.actualDepartureMin ?: it.actualArrivalMin }
+                val evStr = evMin?.let { " · event ${RailTime.formatRailMinuteBare(it)}" } ?: ""
+                val cnt = manualWimtAnswer?.perStop?.count {
+                    it.value.actualArrivalMin != null || it.value.actualDepartureMin != null
+                } ?: 0
+                "$ageStr$evStr · $cnt stops"
+            } else if (verified != null) mirrorSources else null,
             sourceLines = selectable,
             activeSource = selected,
             actualsSource = if (mirrorActiveSource == TrackingSources.WIMT && manualWimtAnswer != null)
@@ -2169,14 +2179,77 @@ class LiveViewModel(
             schedule: Map<String, `in`.opentrack.india.remote.WimtLiveProvider.WimtScheduleHalt>,
         ): TrainRoute {
             if (schedule.isEmpty()) return route
-            return route.copy(stops = route.stops.map { stop ->
-                val w = schedule[stop.code.uppercase()]
-                if (w != null && (w.schArrMin != null || w.schDepMin != null)) {
-                    val arr = w.schArrMin?.let { RailTime.alignClock(it, stop.arrivalMin ?: it) } ?: stop.arrivalMin
-                    val dep = w.schDepMin?.let { RailTime.alignClock(it, stop.departureMin ?: arr ?: it) } ?: stop.departureMin
-                    stop.copy(arrivalMin = arr, departureMin = dep)
-                } else stop
-            })
+            val byCode = route.stops.associateBy { it.code.uppercase() }
+            val merged = mutableListOf<`in`.opentrack.india.model.StopRow>()
+            val seen = mutableSetOf<String>()
+
+            // Walk WIMT's ordered commercial stops first so newly added halts (e.g. KMSI, ARU on 20651)
+            // appear in their true route order while retaining refdb distances/state where available.
+            for ((rawCode, w) in schedule) {
+                val code = rawCode.uppercase()
+                val existing = byCode[code]
+                if (existing != null) {
+                    val arr = w.schArrMin?.let { RailTime.alignClock(it, existing.arrivalMin ?: it) }
+                        ?: existing.arrivalMin
+                    val dep = w.schDepMin?.let { RailTime.alignClock(it, existing.departureMin ?: arr ?: it) }
+                        ?: existing.departureMin
+                    val km = if (existing.schedKm >= 0) existing.schedKm else (w.distanceKm ?: -1)
+                    merged += existing.copy(arrivalMin = arr, departureMin = dep, schedKm = km)
+                    seen += code
+                } else if (w.stopsHere && (w.schArrMin != null || w.schDepMin != null)) {
+                    val refTime = w.schArrMin ?: w.schDepMin ?: 0
+                    merged += `in`.opentrack.india.model.StopRow(
+                        seq = 0,
+                        code = code,
+                        name = w.stationName ?: code,
+                        state = null,
+                        lat = null,
+                        lon = null,
+                        arrivalMin = w.schArrMin,
+                        departureMin = w.schDepMin,
+                        journeyDay = RailTime.dayOf(refTime),
+                        schedKm = w.distanceKm ?: -1,
+                        isHalt = true,
+                    )
+                    seen += code
+                }
+            }
+            // Append any refdb stops not mentioned in WIMT's schedule so nothing disappears.
+            for (stop in route.stops) {
+                if (stop.code.uppercase() !in seen) merged += stop
+            }
+            if (merged.isEmpty()) return route
+
+            // Fill missing schedKm by linear interpolation from neighbouring stops when possible.
+            val withKm = merged.mapIndexed { idx, s ->
+                if (s.schedKm >= 0) s
+                else {
+                    val prev = merged.subList(0, idx).lastOrNull { it.schedKm >= 0 }
+                    val next = merged.subList(idx + 1, merged.size).firstOrNull { it.schedKm >= 0 }
+                    val estKm = when {
+                        prev != null && next != null -> {
+                            val pT = prev.departureMin ?: prev.arrivalMin ?: 0
+                            val nT = next.arrivalMin ?: next.departureMin ?: pT
+                            val sT = s.arrivalMin ?: s.departureMin ?: pT
+                            if (nT > pT) prev.schedKm + ((next.schedKm - prev.schedKm) * (sT - pT) / (nT - pT))
+                            else (prev.schedKm + next.schedKm) / 2
+                        }
+                        prev != null -> prev.schedKm
+                        next != null -> next.schedKm
+                        else -> 0
+                    }
+                    s.copy(schedKm = estKm.coerceAtLeast(0))
+                }
+            }
+
+            val reindexed = withKm.mapIndexed { idx, s -> s.copy(seq = idx + 1) }
+            val segs = reindexed.zipWithNext().mapIndexed { idx, (a, b) ->
+                val km = (b.schedKm - a.schedKm).coerceAtLeast(0)
+                val min = ((b.arrivalMin ?: b.departureMin ?: 0) -
+                    (a.departureMin ?: a.arrivalMin ?: 0)).coerceAtLeast(0)
+                `in`.opentrack.india.model.SegmentRow(idx + 1, a.code, b.code, km, min)
+            }
+            return route.copy(stops = reindexed, segments = segs)
         }
 
         private fun slip(actual: Int, scheduled: Int): Int =

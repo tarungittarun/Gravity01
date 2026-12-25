@@ -43,6 +43,8 @@ object WimtLiveProvider {
         val schDepMin: Int? = null,
         val distanceKm: Int? = null,
         val platform: String? = null,
+        val stationName: String? = null,
+        val stopsHere: Boolean = true,
     )
 
     data class Result(
@@ -71,26 +73,32 @@ object WimtLiveProvider {
 
         val url = "https://whereismytrain.in/cache/live_status?train_no=$trainNo&date=$dayStr&lang=en"
 
-        val response = try {
-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 5000
-                readTimeout = 7000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
-                setRequestProperty("Accept", "application/json")
-            }
+        var lastError: String? = null
+        for (attempt in 0..1) {
             try {
-                if (conn.responseCode != 200) {
-                    return Result(null, "WIMT server returned HTTP ${conn.responseCode}")
+                val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 8_000
+                    readTimeout = 10_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36")
+                    setRequestProperty("Accept", "application/json")
                 }
-                conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            } finally {
-                conn.disconnect()
+                try {
+                    val code = conn.responseCode
+                    if (code == 200) {
+                        val response = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        return parse(response, trainNo, route, originEpochDay, nowMillis, stationNameLookup)
+                    }
+                    lastError = "WIMT server returned HTTP $code"
+                    if (code !in 500..599) return Result(null, lastError)
+                } finally {
+                    conn.disconnect()
+                }
+            } catch (e: Exception) {
+                lastError = "Network connection to WIMT failed (${e.javaClass.simpleName})"
             }
-        } catch (e: Exception) {
-            return Result(null, "Network connection to WIMT failed (${e.javaClass.simpleName})")
+            if (attempt == 0) runCatching { Thread.sleep(300L) }
         }
-
-        return parse(response, trainNo, route, originEpochDay, nowMillis, stationNameLookup)
+        return Result(null, lastError ?: "Network connection to WIMT failed")
     }
 
     fun parse(
@@ -165,6 +173,8 @@ object WimtLiveProvider {
 
             val distKm = (row.opt("distance") as? Number)?.toInt()
                 ?: (row.opt("distance_from_source") as? Number)?.toInt()
+            val rawStnName = row.optString("station_name").takeIf { it.isNotBlank() && it != "null" }
+            val resolvedStnName = rawStnName ?: stopOnRoute?.name ?: stationNameLookup?.invoke(code)
             val pf = row.optString("platform").takeIf { it.isNotBlank() && it != "null" }
                 ?: row.optJSONArray("platform_info")?.optJSONObject(0)?.optString("platform_number")
                     ?.takeIf { it.isNotBlank() && it != "null" }
@@ -174,6 +184,8 @@ object WimtLiveProvider {
                 schDepMin = schDepAligned,
                 distanceKm = distKm,
                 platform = pf,
+                stationName = resolvedStnName,
+                stopsHere = stopsFlag,
             )
 
             // Arrival and departure times: only parse as actuals if NOT an ETA forecast.

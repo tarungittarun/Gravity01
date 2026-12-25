@@ -887,12 +887,17 @@ class TrainActivity : AppCompatActivity() {
                         val frac = if (mEnd > mStart) (p.schedKm - mStart).toFloat() / (mEnd - mStart) else 0.5f
                         RouteBetween.LegPoint(p.code, p.name, p.schedKm, frac)
                     }
+                    val estKm = if (inter.mapKm in mStart..mEnd && mEnd > mStart) inter.mapKm
+                        else (mStart + mEnd) / 2
+                    val frac = if (mEnd > mStart && inter.mapKm in mStart..mEnd) {
+                        ((inter.mapKm - mStart).toFloat() / (mEnd - mStart)).coerceIn(0.05f, 0.95f)
+                    } else 0.5f
                     RouteBetween.LegProjection(
                         from = from.name,
                         to = to.name,
-                        fraction = 0.5f,
+                        fraction = frac,
                         nearestPoint = inter.name,
-                        estimateKm = (from.schedKm + to.schedKm) / 2,
+                        estimateKm = estKm,
                         fromCode = from.code,
                         toCode = to.code,
                         points = legPoints,
