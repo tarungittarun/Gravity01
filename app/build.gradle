@@ -24,7 +24,7 @@ android {
         minSdk 24
         targetSdk 34
         versionCode 99
-        versionName "1.0.99-wimt"
+        versionName "1.0.99-r177"
         // No ABI-specific native code at all -> one universal APK, no splits, no app bundle games.
         resConfigs "en"
         // Instrumented tests are how this app gets validated against the *live* feed: a JVM test can pin
