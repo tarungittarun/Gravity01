@@ -900,7 +900,7 @@ object RowText {
     fun dayNames(mask: Int): String {
         val names = arrayOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
         val bits = ArrayList<String>(7)
-        for (i in 0..6) if (mask and (1 shl ((i + 1) % 7)) != 0) bits += names[i]
+        for (i in 0..6) if (mask and (1 shl (6 - i)) != 0) bits += names[i]
         return when (bits.size) {
             7 -> "daily"
             0 -> "not scheduled"

@@ -437,7 +437,7 @@ class MainActivity : AppCompatActivity() {
             TrainFinder.Reason.STATION_NOT_FOUND -> getString(R.string.err_station_unknown)
             TrainFinder.Reason.NO_DIRECT_TRAINS ->
                 if (report.from == null && report.to == null) {
-                    "No matching train in the offline timetable for this date. Check the train number or adjust the date."
+                    "No direct train matches that query in the offline timetable for this date. Check the train number or adjust the date."
                 } else {
                     getString(R.string.err_no_direct) + (report.notRunningHint?.let { " — $it" } ?: "")
                 }

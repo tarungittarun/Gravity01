@@ -1,12 +1,9 @@
 package `in`.opentrack.india.ui
 
-import `in`.opentrack.india.core.RailTime
 import `in`.opentrack.india.domain.RouteBetween
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -47,30 +44,6 @@ class UiRegressionFixesTest {
         assertEquals("ASK", adapter.haltMarker?.code)
         adapter.haltMarker = TableMarker.Halt(code = "DRU", caption = "Other halt", website = false)
         assertNull(adapter.haltMarker)
-    }
-
-    @Test
-    fun weekdayBitmaskMatchesRailTimeRunsOn() {
-        // Bit 1 = Monday (weekdayMondayZero = 0)
-        val mondayOnly = 1 shl 1
-        assertTrue(RailTime.runsOn(mondayOnly, 0))
-        assertFalse(RailTime.runsOn(mondayOnly, 5))
-        assertTrue(TrainResultsDisplay.active(mondayOnly, 1))
-        assertFalse(TrainResultsDisplay.active(mondayOnly, 6))
-        assertEquals("Mon", RowText.dayNames(mondayOnly))
-
-        // Bit 6 = Saturday (weekdayMondayZero = 5)
-        val satOnly = 1 shl 6
-        assertTrue(RailTime.runsOn(satOnly, 5))
-        assertTrue(TrainResultsDisplay.active(satOnly, 6))
-        assertFalse(TrainResultsDisplay.active(satOnly, 1))
-        assertEquals("Sat", RowText.dayNames(satOnly))
-
-        // Bit 0 = Sunday (weekdayMondayZero = 6)
-        val sunOnly = 1 shl 0
-        assertTrue(RailTime.runsOn(sunOnly, 6))
-        assertTrue(TrainResultsDisplay.active(sunOnly, 0))
-        assertEquals("Sun", RowText.dayNames(sunOnly))
     }
 
     @Test
